@@ -1,0 +1,25 @@
+# Build & Gradle
+.gradle/
+**/build/
+*.apk
+*.aab
+
+# Local & Signing (CRITICAL)
+local.properties
+*.jks
+*.keystore
+signing.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Personal notes, backups, server configs
+bak-src/
+bak-ui/
+server/
+CHECKPOINT.md*
+KUZNYA_NOTES.md
+INDEX.md
+*.bak*

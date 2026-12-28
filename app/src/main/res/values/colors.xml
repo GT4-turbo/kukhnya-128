@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="k_bg">#F6F7F9</color>
+    <color name="k_surface">#FFFFFF</color>
+    <color name="k_surface2">#EEF1F5</color>
+    <color name="k_border">#DFE4EC</color>
+    <color name="k_text">#161A20</color>
+    <color name="k_muted">#667085</color>
+    <color name="k_accent">#16A34A</color>
+    <color name="k_accent_dim">#1F16A34A</color>
+    <color name="k_warn">#CA8A04</color>
+    <color name="k_danger">#DC2626</color>
+    <color name="k_btn_bg">#16A34A</color>
+    <color name="k_btn_text">#FFFFFF</color>
+    <color name="k_btn_stop_bg">#E7EBF0</color>
+    <color name="k_btn_stop_text">#161A20</color>
+    <color name="k_row_active">#1416A34A</color>
+</resources>
