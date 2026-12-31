@@ -129,6 +129,23 @@ private fun detachFd(pfd: ParcelFileDescriptor): Int {
             b.addAddress("172.19.0.1", 30)
             log("step: disallow...")
             b.addDisallowedApplication(service.packageName)
+            val proPrefs = service.getSharedPreferences("k128_pro", android.content.Context.MODE_PRIVATE)
+            if (proPrefs.getBoolean("split_ru", false)) {
+                val pkgs = mutableListOf<String>()
+                if (proPrefs.getBoolean("pro_split_auto", true)) {
+                    pkgs.addAll(VlessToJson.AUTO_RU_PACKAGES)
+                }
+                val (_, customPkgs) = VlessToJson.parseCustomEntries(proPrefs.getString("pro_split_custom", "") ?: "")
+                pkgs.addAll(customPkgs)
+                pkgs.distinct().forEach { pkg ->
+                    try {
+                        b.addDisallowedApplication(pkg)
+                        log("openTun disallow=" + pkg)
+                    } catch (_: Exception) {
+                        // Пакет не установлен
+                    }
+                }
+            }
             var dnsCount = 0
             var routes = 0
             if (options.autoRoute) {

@@ -3,11 +3,15 @@ package ru.kukhnya128.core
 import android.net.Uri
 import android.util.Base64
 import org.json.JSONObject
+import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /** Ключи sing-box (vless/vmess/trojan/ss/hysteria2/tuic/wireguard) -> профиль. */
 object KeyParser {
 
     val SCHEMES = listOf(
+        "k128://",
         "vless://",
         "vmess://",
         "trojan://",
@@ -61,6 +65,11 @@ object KeyParser {
     const val E_NOT_VLESS = "E_NOT_VLESS"
     const val E_NO_UUID = "E_NO_UUID"
     const val E_NO_HOST = "E_NO_HOST"
+    const val E_BAD_K128 = "E_BAD_K128"
+    const val E_WRONG_PRODUCT = "E_WRONG_PRODUCT"
+    const val E_BAD_SIGNATURE = "E_BAD_SIGNATURE"
+    private const val K128_PRODUCT = "kukhnya128"
+    private const val K128_SECRET = "3d60540a678f4611dcd6025c69387158e1100bcc536df7580459be74f1cd632d"
 
     private val NUM = Regex("№\\s*(\\d{1,3})")
     private val UUID_RE =
@@ -100,6 +109,7 @@ object KeyParser {
         val text = raw.trim()
         val low = text.lowercase()
         return when {
+            low.startsWith("k128://") -> parseK128(text)
             low.startsWith("vless://") -> parseVless(text)
             low.startsWith("vmess://") -> parseVmess(text)
             low.startsWith("ss://") -> parseShadowsocks(text)
@@ -110,6 +120,61 @@ object KeyParser {
                 low.startsWith("wireguard://") -> parseGenericUri(text)
             else -> Result.Error(E_NOT_VLESS, "Неподдерживаемый формат ключа")
         }
+    }
+
+
+    private fun parseK128(text: String): Result {
+        val body = text.substringAfter("://").trim()
+        val dot = body.lastIndexOf('.')
+        if (dot <= 0 || dot >= body.length - 1) {
+            return Result.Error(E_BAD_K128, "Неверный формат ключа k128")
+        }
+        val payloadB64 = body.substring(0, dot)
+        val sigB64 = body.substring(dot + 1)
+
+        val expectedSig = hmacSha256(payloadB64.toByteArray(Charsets.UTF_8), K128_SECRET.toByteArray(Charsets.UTF_8))
+        val actualSig = runCatching {
+            Base64.decode(sigB64, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }.getOrNull() ?: return Result.Error(E_BAD_SIGNATURE, "Подпись ключа повреждена")
+
+        if (!MessageDigest.isEqual(expectedSig, actualSig)) {
+            return Result.Error(E_BAD_SIGNATURE, "Неверная подпись ключа")
+        }
+
+        val payloadJson = runCatching {
+            String(Base64.decode(payloadB64, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+        }.getOrNull() ?: return Result.Error(E_BAD_K128, "Payload ключа не читается")
+
+        val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
+            ?: return Result.Error(E_BAD_K128, "Невалидный JSON в ключе")
+
+        val product = obj.optString("product", "")
+        if (product != K128_PRODUCT) {
+            return Result.Error(E_WRONG_PRODUCT, "Ключ от другого продукта")
+        }
+
+        val exp = if (obj.has("exp") && !obj.isNull("exp")) obj.optLong("exp", 0L).takeIf { it > 0L } else null
+        val innerLink = obj.optString("link", "").trim()
+        if (innerLink.isEmpty() || innerLink.lowercase().startsWith("k128://")) {
+            return Result.Error(E_BAD_K128, "В ключе k128 нет внутренней ссылки")
+        }
+        val titleOverride = obj.optString("title", "").trim().takeIf { it.isNotEmpty() }
+
+        return when (val inner = parse(innerLink)) {
+            is Result.Ok -> Result.Ok(
+                inner.profile.copy(
+                    validUntil = exp,
+                    title = titleOverride ?: inner.profile.title
+                )
+            )
+            is Result.Error -> inner
+        }
+    }
+
+    private fun hmacSha256(data: ByteArray, key: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data)
     }
 
     private fun parseVless(text: String): Result {

@@ -81,10 +81,61 @@ object VlessToJson {
         return t == "1" || t == "true" || t == "yes"
     }
 
-    private fun appendCommonPrefix(sb: StringBuilder) {
+    val AUTO_RU_DOMAINS = listOf(
+        "ru", "su", "рф", "xn--p1ai",
+        "max.ru", "max.im", "vk.com", "vk.me", "userapi.com", "mycdn.me",
+        "gosuslugi.ru", "sberbank.ru", "tbank.ru",
+        "yandex.ru", "yandex.net", "yandex.com"
+    )
+
+    val AUTO_RU_PACKAGES = listOf(
+        "ru.oneme.app",
+        "com.vkontakte.android"
+    )
+
+    fun parseCustomEntries(raw: String): Pair<List<String>, List<String>> {
+        val domains = mutableListOf<String>()
+        val packages = mutableListOf<String>()
+        raw.split(',', ';', '\n', '\r').forEach { token ->
+            val v = token.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
+            if (v.isEmpty() || !v.contains('.')) return@forEach
+            if (v.startsWith("ru.") || v.startsWith("com.") || v.startsWith("org.") || v.startsWith("net.") || v.startsWith("io.")) {
+                if (v.count { it == '.' } >= 2 && v.matches(Regex("^[a-z0-9._]+$"))) {
+                    packages.add(v)
+                } else {
+                    domains.add(v.removePrefix("."))
+                }
+            } else {
+                domains.add(v.removePrefix("."))
+            }
+        }
+        return domains.distinct() to packages.distinct()
+    }
+
+    private fun jsonStrList(items: List<String>): String =
+        items.joinToString(",") { "\"" + esc(it) + "\"" }
+
+    private fun appendCommonPrefix(
+        sb: StringBuilder,
+        adguard: Boolean = false,
+        splitRu: Boolean = false,
+        splitDomains: List<String> = emptyList()
+    ) {
+        val activeDomains = if (splitRu) splitDomains.filter { it.isNotBlank() }.distinct() else emptyList()
+        val dnsRules = if (activeDomains.isNotEmpty()) {
+            ",\"rules\":[{\"domain_suffix\":[" + jsonStrList(activeDomains) + "],\"server\":\"dns-direct\"}]"
+        } else ""
         sb.append("{\"log\":{\"level\":\"debug\",\"timestamp\":true},")
-        sb.append("\"dns\":{\"servers\":[{\"type\":\"udp\",\"tag\":\"dns-direct\",\"server\":\"1.1.1.1\"},{\"type\":\"udp\",\"tag\":\"dns-proxy\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"}],\"final\":\"dns-proxy\",\"strategy\":\"prefer_ipv4\"},")
-        sb.append("\"route\":{\"rules\":[{\"ip_is_private\":true,\"outbound\":\"direct\"}],\"final\":\"proxy\",\"default_domain_resolver\":\"dns-direct\"},")
+        if (adguard) {
+            sb.append("\"dns\":{\"servers\":[{\"type\":\"udp\",\"tag\":\"dns-direct\",\"server\":\"1.1.1.1\"},{\"type\":\"https\",\"tag\":\"dns-proxy\",\"server\":\"dns.k128-net.site\",\"server_port\":8444,\"path\":\"/dns-query\",\"detour\":\"proxy\",\"domain_resolver\":\"dns-direct\"}]" + dnsRules + ",\"final\":\"dns-proxy\",\"strategy\":\"prefer_ipv4\"},")
+        } else {
+            sb.append("\"dns\":{\"servers\":[{\"type\":\"udp\",\"tag\":\"dns-direct\",\"server\":\"1.1.1.1\"},{\"type\":\"udp\",\"tag\":\"dns-proxy\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"}]" + dnsRules + ",\"final\":\"dns-proxy\",\"strategy\":\"prefer_ipv4\"},")
+        }
+        if (activeDomains.isNotEmpty()) {
+            sb.append("\"route\":{\"rules\":[{\"ip_is_private\":true,\"outbound\":\"direct\"},{\"domain_suffix\":[" + jsonStrList(activeDomains) + "],\"outbound\":\"direct\"}],\"final\":\"proxy\",\"default_domain_resolver\":\"dns-direct\"},")
+        } else {
+            sb.append("\"route\":{\"rules\":[{\"ip_is_private\":true,\"outbound\":\"direct\"}],\"final\":\"proxy\",\"default_domain_resolver\":\"dns-direct\"},")
+        }
         sb.append("\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",")
         sb.append("\"address\":[\"172.19.0.1/30\"],")
         sb.append("\"mtu\":1400,\"auto_route\":true,\"strict_route\":false,\"stack\":\"system\"}],")
@@ -167,22 +218,22 @@ object VlessToJson {
         }
     }
 
-    fun build(link: String, withXhttpFallback: Boolean = true): String {
+    fun build(link: String, withXhttpFallback: Boolean = true, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         val raw = link.trim()
         val low = raw.lowercase()
         return when {
-            low.startsWith("vless://") -> buildVless(raw, withXhttpFallback)
-            low.startsWith("vmess://") -> buildVmess(raw)
-            low.startsWith("trojan://") -> buildTrojan(raw)
-            low.startsWith("ss://") -> buildShadowsocks(raw)
-            low.startsWith("hysteria2://") || low.startsWith("hy2://") -> buildHysteria2(raw)
-            low.startsWith("tuic://") -> buildTuic(raw)
-            low.startsWith("wireguard://") -> buildWireguard(raw)
+            low.startsWith("vless://") -> buildVless(raw, withXhttpFallback, adguard, splitRu, splitDomains)
+            low.startsWith("vmess://") -> buildVmess(raw, adguard, splitRu, splitDomains)
+            low.startsWith("trojan://") -> buildTrojan(raw, adguard, splitRu, splitDomains)
+            low.startsWith("ss://") -> buildShadowsocks(raw, adguard, splitRu, splitDomains)
+            low.startsWith("hysteria2://") || low.startsWith("hy2://") -> buildHysteria2(raw, adguard, splitRu, splitDomains)
+            low.startsWith("tuic://") -> buildTuic(raw, adguard, splitRu, splitDomains)
+            low.startsWith("wireguard://") -> buildWireguard(raw, adguard, splitRu, splitDomains)
             else -> throw IllegalArgumentException("неподдерживаемый ключ")
         }
     }
 
-    private fun buildVless(raw: String, withXhttpFallback: Boolean): String {
+    private fun buildVless(raw: String, withXhttpFallback: Boolean, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         var body = raw.substring(8)
         val hash = body.indexOf('#')
         if (hash >= 0) body = body.substring(0, hash)
@@ -215,7 +266,7 @@ object VlessToJson {
         val alpn = (p["alpn"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
 
         if (withXhttpFallback && pbk.isNotEmpty() && altPort != null && port != altPort) {
@@ -232,14 +283,17 @@ object VlessToJson {
             appendTlsField(sb, sni = sni, fp = fp, pbk = pbk, sid = sid, insecure = insecure, alpn = alpn)
             sb.append("},")
 
-            // 3. Запасной канал (:8443 XHTTP без flow)
+            // 3. Запасной канал (:2053 gRPC Reality без flow)
+            val fbPort = if (altPort == 8443) 2053 else altPort
+            val fbSni = if (sni.isNotEmpty()) sni else "mta.hu"
+            val fbService = if (serviceName.isNotEmpty()) serviceName else "mta-grpc"
             sb.append("{\"type\":\"vless\",\"tag\":\"proxy-xhttp\",")
             sb.append("\"server\":\"").append(esc(host)).append("\",")
-            sb.append("\"server_port\":").append(altPort).append(',')
+            sb.append("\"server_port\":").append(fbPort).append(',')
             sb.append("\"uuid\":\"").append(esc(uuid)).append("\",")
             sb.append("\"packet_encoding\":\"xudp\"")
-            appendTransportField(sb, type = "xhttp", path = xhttpPath, xhttpMode = mode)
-            appendTlsField(sb, sni = sni, fp = fp, pbk = pbk, sid = sid, insecure = insecure, alpn = alpn)
+            appendTransportField(sb, type = "grpc", serviceName = fbService)
+            appendTlsField(sb, sni = fbSni, fp = fp, pbk = pbk, sid = sid, insecure = insecure, alpn = alpn)
             sb.append("},")
         } else {
             // Одиночный канал
@@ -260,7 +314,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildVmess(raw: String): String {
+    private fun buildVmess(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         val jsonStr = decodeBase64Text(raw.substring(8))
             ?: throw IllegalArgumentException("vmess base64 не читается")
         val o = JSONObject(jsonStr)
@@ -280,7 +334,7 @@ object VlessToJson {
         val alpn = o.optString("alpn").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
         sb.append("{\"type\":\"vmess\",\"tag\":\"proxy\",")
         sb.append("\"server\":\"").append(esc(host)).append("\",")
@@ -296,7 +350,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildTrojan(raw: String): String {
+    private fun buildTrojan(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         var body = raw.substring(9)
         val hash = body.indexOf('#')
         if (hash >= 0) body = body.substring(0, hash)
@@ -322,7 +376,7 @@ object VlessToJson {
         val alpn = (p["alpn"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
         sb.append("{\"type\":\"trojan\",\"tag\":\"proxy\",")
         sb.append("\"server\":\"").append(esc(host)).append("\",")
@@ -336,7 +390,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildShadowsocks(raw: String): String {
+    private fun buildShadowsocks(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         var body = raw.substring(5)
         val hash = body.indexOf('#')
         if (hash >= 0) body = body.substring(0, hash)
@@ -369,7 +423,7 @@ object VlessToJson {
         require(host.isNotEmpty()) { "в ss нет адреса" }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
         sb.append("{\"type\":\"shadowsocks\",\"tag\":\"proxy\",")
         sb.append("\"server\":\"").append(esc(host)).append("\",")
@@ -394,7 +448,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildHysteria2(raw: String): String {
+    private fun buildHysteria2(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         val schemeEnd = raw.indexOf("://")
         var body = raw.substring(schemeEnd + 3)
         val hash = body.indexOf('#')
@@ -417,7 +471,7 @@ object VlessToJson {
         val alpn = (p["alpn"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
         sb.append("{\"type\":\"hysteria2\",\"tag\":\"proxy\",")
         sb.append("\"server\":\"").append(esc(host)).append("\",")
@@ -431,7 +485,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildTuic(raw: String): String {
+    private fun buildTuic(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         var body = raw.substring(7)
         val hash = body.indexOf('#')
         if (hash >= 0) body = body.substring(0, hash)
@@ -456,7 +510,7 @@ object VlessToJson {
         val alpn = (p["alpn"] ?: "h3").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"outbounds\":[")
         sb.append("{\"type\":\"tuic\",\"tag\":\"proxy\",")
         sb.append("\"server\":\"").append(esc(host)).append("\",")
@@ -470,7 +524,7 @@ object VlessToJson {
         return sb.toString()
     }
 
-    private fun buildWireguard(raw: String): String {
+    private fun buildWireguard(raw: String, adguard: Boolean = false, splitRu: Boolean = false, splitDomains: List<String> = emptyList()): String {
         var body = raw.substring(12)
         val hash = body.indexOf('#')
         if (hash >= 0) body = body.substring(0, hash)
@@ -504,7 +558,7 @@ object VlessToJson {
         }
 
         val sb = StringBuilder()
-        appendCommonPrefix(sb)
+        appendCommonPrefix(sb, adguard, splitRu, splitDomains)
         sb.append("\"endpoints\":[{")
         sb.append("\"type\":\"wireguard\",\"tag\":\"proxy\",")
         sb.append("\"address\":[")

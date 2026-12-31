@@ -1,4 +1,8 @@
 package ru.kukhnya128
+import java.net.URL
+import java.net.HttpURLConnection
+import java.io.FileOutputStream
+import android.provider.Settings
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -272,20 +276,48 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
 
-        // Верхняя панель: название, [i], [+]
+        // Верхняя панель: [выход], название, [i], [+]
         val topbar = LinearLayout(this)
         topbar.orientation = LinearLayout.HORIZONTAL
         topbar.gravity = Gravity.CENTER_VERTICAL
         topbar.setBackgroundColor(pal.surface)
-        topbar.setPadding(dp(18), dp(6), dp(10), dp(6))
+        topbar.setPadding(dp(8), dp(6), dp(10), dp(6))
         topbar.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
 
+        val exitBtn = android.widget.ImageView(this)
+        exitBtn.setImageResource(R.drawable.ic_exit)
+        exitBtn.setColorFilter(pal.text)
+        exitBtn.scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+        exitBtn.setPadding(dp(10), dp(10), dp(10), dp(10))
+        exitBtn.contentDescription = "Выход"
+        exitBtn.setOnClickListener {
+            try {
+                val i = Intent(this, KukhnyaVpn::class.java).apply { action = KukhnyaVpn.ACTION_STOP }
+                startService(i)
+            } catch (_: Throwable) {}
+            finishAndRemoveTask()
+            kotlin.system.exitProcess(0)
+        }
+        val exitLp = LinearLayout.LayoutParams(dp(42), dp(42))
+        exitLp.rightMargin = dp(6)
+        topbar.addView(exitBtn, exitLp)
+
         val title = TextView(this)
-        title.text = "Кухня 128"
+        title.text = "Кухня 128 VPN клиент"
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         title.setTextColor(pal.text)
         title.typeface = Typeface.DEFAULT_BOLD
         topbar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val proBtn = TextView(this)
+        proBtn.text = "ПРО"
+        proBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        proBtn.setTextColor(pal.text)
+        proBtn.typeface = Typeface.DEFAULT_BOLD
+        proBtn.gravity = Gravity.CENTER
+        proBtn.setPadding(dp(8), dp(4), dp(8), dp(4))
+        proBtn.setOnClickListener { showProDialog() }
+        topbar.addView(proBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)))
 
         val infoBtn = TextView(this)
         infoBtn.text = "i"
@@ -303,17 +335,6 @@ class MainActivity : Activity() {
         plusBtn.gravity = Gravity.CENTER
         plusBtn.setOnClickListener { showAddMenu(plusBtn) }
         topbar.addView(plusBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
-
-        val exitBtn = android.widget.ImageView(this)
-        exitBtn.setImageResource(R.drawable.ic_exit)
-        exitBtn.setColorFilter(pal.text)
-        exitBtn.scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-        exitBtn.setPadding(dp(10), dp(10), dp(10), dp(10))
-        exitBtn.contentDescription = "Выход"
-        exitBtn.setOnClickListener {
-            finishAffinity()
-        }
-        topbar.addView(exitBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
 
         root.addView(topbar)
         root.addView(divider())
@@ -494,14 +515,82 @@ class MainActivity : Activity() {
             rLp.rightMargin = dp(13)
             row.addView(radioOuter, rLp)
 
+            val parsed = (KeyParser.parse(item.raw) as? KeyParser.Result.Ok)?.profile
+            val cc = parsed?.country?.trim()?.uppercase()
+            val flag = if (cc != null && cc.length == 2 && cc[0] in 'A'..'Z' && cc[1] in 'A'..'Z') {
+                String(Character.toChars(0x1F1E6 + (cc[0] - 'A'))) +
+                    String(Character.toChars(0x1F1E6 + (cc[1] - 'A')))
+            } else ""
+
+            val rawL = item.raw.lowercase()
+            val protoParts = mutableListOf("VLESS")
+            when {
+                "type=grpc" in rawL -> protoParts.add("gRPC")
+                "type=ws" in rawL -> protoParts.add("WS")
+                "type=xhttp" in rawL -> protoParts.add("xHTTP")
+                "type=tcp" in rawL -> protoParts.add("TCP")
+            }
+            if ("security=reality" in rawL) protoParts.add("Reality")
+            else if ("security=tls" in rawL) protoParts.add("TLS")
+
+            val textCol = LinearLayout(this)
+            textCol.orientation = LinearLayout.VERTICAL
+
             val name = TextView(this)
-            name.text = item.name
+            name.text = if (flag.isNotEmpty() && !item.name.contains(flag)) "$flag ${item.name}" else item.name
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
             name.setTextColor(pal.text)
             name.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             name.setSingleLine(true)
             name.ellipsize = TextUtils.TruncateAt.END
-            row.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            textCol.addView(name)
+
+            val sub = TextView(this)
+            sub.text = protoParts.joinToString(" · ")
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            sub.setTextColor(pal.muted)
+            sub.setSingleLine(true)
+            sub.ellipsize = TextUtils.TruncateAt.END
+            val subLp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            subLp.topMargin = dp(2)
+            textCol.addView(sub, subLp)
+
+            row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val isOnline = state.phase == StateMachine.Phase.ONLINE && item.id == ProfileStore.getConnectedId(this)
+            val isExpired = parsed?.isExpired() == true
+            val days = parsed?.daysLeft()
+
+            val badge = TextView(this)
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            badge.typeface = Typeface.DEFAULT_BOLD
+            when {
+                isOnline -> {
+                    badge.text = "● Онлайн"
+                    badge.setTextColor(pal.accent)
+                }
+                isExpired -> {
+                    badge.text = "Истёк"
+                    badge.setTextColor(Color.parseColor("#E5534B"))
+                }
+                days != null -> {
+                    badge.text = if (days > 0) "${days} дн." else "<1 дн."
+                    badge.setTextColor(if (days <= 3) Color.parseColor("#E69F00") else pal.muted)
+                }
+                else -> {
+                    badge.text = "∞"
+                    badge.setTextColor(pal.muted)
+                }
+            }
+            val bLp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            bLp.leftMargin = dp(10)
+            row.addView(badge, bLp)
 
             row.setOnClickListener {
                 if (state.phase == StateMachine.Phase.ONLINE && item.id != ProfileStore.getConnectedId(this)) {
@@ -645,13 +734,11 @@ class MainActivity : Activity() {
         pm.menu.add(0, 1, 0, "Из буфера")
         pm.menu.add(0, 2, 1, "QR-код")
         pm.menu.add(0, 3, 2, "Из файла") // MAIN_S01_GUARD
-        pm.menu.add(0, 4, 3, "Созвездие (URL / список)")
         pm.setOnMenuItemClickListener { mi ->
             when (mi.itemId) {
                 1 -> importFromClipboard()
                 2 -> openCameraForQr() // MAIN_S02_GUARD
                 3 -> pickKeyFile()
-                4 -> askConstellationDialog()
             }
             true
         }
@@ -828,6 +915,20 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Файл не читается", Toast.LENGTH_SHORT).show()
                 return
             }
+            val text = try { String(bytes, Charsets.UTF_8).trim() } catch (_: Throwable) { "" }
+            if (text.startsWith("http://") || text.startsWith("https://")) {
+                fetchConstellationUrl(text)
+                return
+            }
+            val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            if (lines.size > 1) {
+                var added = 0
+                for (line in lines.take(20)) {
+                    if (saveKey(line)) added++
+                }
+                Toast.makeText(this, "Импортировано: $added (лимит 20)", Toast.LENGTH_SHORT).show()
+                return
+            }
             val key = QrScan.fromBytes(bytes)
             if (key.isNullOrBlank()) {
                 Toast.makeText(this, "Ключ или QR не найден", Toast.LENGTH_SHORT).show()
@@ -874,6 +975,72 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showProDialog() {
+        val prefs = getSharedPreferences("k128_pro", MODE_PRIVATE)
+        val scroll = android.widget.ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val swAd = android.widget.Switch(this).apply {
+            text = "Анти-реклама (AdGuard DoH)"
+            isChecked = prefs.getBoolean("adguard", false)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val swRu = android.widget.Switch(this).apply {
+            text = "Раздельное туннелирование (РФ напрямую)"
+            isChecked = prefs.getBoolean("split_ru", false)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val splitBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), 0, dp(4))
+            visibility = if (swRu.isChecked) View.VISIBLE else View.GONE
+        }
+        val swAuto = android.widget.Switch(this).apply {
+            text = "Авто-пакет РФ (.ru/.рф, банки, VK, MAX)"
+            isChecked = prefs.getBoolean("pro_split_auto", true)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val tvCustom = TextView(this).apply {
+            text = "Свои исключения (домены и пакеты через запятую или с новой строки):"
+            textSize = 12f
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        val etCustom = android.widget.EditText(this).apply {
+            hint = "ozon.ru, com.example.app"
+            setText(prefs.getString("pro_split_custom", ""))
+            minLines = 2
+            maxLines = 4
+            isSingleLine = false
+            textSize = 13f
+        }
+        splitBox.addView(swAuto)
+        splitBox.addView(tvCustom)
+        splitBox.addView(etCustom)
+        swRu.setOnCheckedChangeListener { _, checked ->
+            splitBox.visibility = if (checked) View.VISIBLE else View.GONE
+        }
+        box.addView(swAd)
+        box.addView(swRu)
+        box.addView(splitBox)
+        scroll.addView(box)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("ПРО")
+            .setView(scroll)
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.edit()
+                    .putBoolean("adguard", swAd.isChecked)
+                    .putBoolean("split_ru", swRu.isChecked)
+                    .putBoolean("pro_split_auto", swAuto.isChecked)
+                    .putString("pro_split_custom", etCustom.text.toString().trim())
+                    .apply()
+                Toast.makeText(this, "Сохранено. Переподключитесь для применения.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun showInfoDialog() {
         val msg =
             "Кухня-128 © 2026\n\n" +
@@ -886,11 +1053,12 @@ class MainActivity : Activity() {
             "• Из файла — выберите текстовый файл, .kukhnya или картинку с QR.\n" +
             "• Созвездие — вставьте ссылку подписки или список ключей.\n\n" +
             "Удалить профиль — удерживайте строку профиля.\n\n" +
-            "Telegram-бот: @Sochek-cerber_bot"
+            "Telegram-бот: @Sochek_cerber_bot"
         AlertDialog.Builder(this, dlgTheme())
             .setTitle("Кухня-128")
             .setMessage(msg)
             .setNeutralButton("Скопировать лог") { _, _ -> copyLogToClipboard() }
+            .setNeutralButton("Обновления") { _, _ -> checkAppUpdate() }
             .setPositiveButton("Понятно", null)
             .show()
     }
@@ -1020,4 +1188,110 @@ class MainActivity : Activity() {
             -1
         }
     }
+
+    private fun checkAppUpdate() {
+        val checking = AlertDialog.Builder(this)
+            .setTitle("Обновления")
+            .setMessage("Проверка новой версии...")
+            .setCancelable(false)
+            .show()
+        Thread {
+            try {
+                val conn = URL("https://k128-net.site:8445/version.json").openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val obj = org.json.JSONObject(body)
+                val remoteCode = obj.optInt("versionCode", 0)
+                val remoteName = obj.optString("versionName", "")
+                val apkUrl = obj.optString("url", "")
+                val notes = obj.optString("notes", "")
+                val pInfo = packageManager.getPackageInfo(packageName, 0)
+                val localCode = if (android.os.Build.VERSION.SDK_INT >= 28) pInfo.longVersionCode.toInt() else @Suppress("DEPRECATION") pInfo.versionCode
+                runOnUiThread {
+                    checking.dismiss()
+                    if (remoteCode > localCode && apkUrl.isNotEmpty()) {
+                        val msg = buildString {
+                            append("Доступна новая версия: $remoteName\n")
+                            if (notes.isNotEmpty()) append("\n$notes")
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Доступно обновление")
+                            .setMessage(msg)
+                            .setPositiveButton("Установить") { _, _ -> downloadAndInstallApk(apkUrl, remoteName) }
+                            .setNegativeButton("Позже", null)
+                            .show()
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("Обновления")
+                            .setMessage("У вас установлена актуальная версия (${pInfo.versionName}).")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    checking.dismiss()
+                    AlertDialog.Builder(this)
+                        .setTitle("Ошибка проверки")
+                        .setMessage("Не удалось проверить обновления: ${e.message}")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadAndInstallApk(apkUrl: String, versionName: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Разрешение на установку")
+                .setMessage("Разрешите установку приложений из этого источника, затем повторите обновление.")
+                .setPositiveButton("Настройки") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+            return
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Загрузка $versionName")
+            .setMessage("Скачивание APK...")
+            .setCancelable(false)
+            .show()
+        Thread {
+            try {
+                val conn = URL(apkUrl).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                val outFile = java.io.File(cacheDir, "update.apk")
+                conn.inputStream.use { inp ->
+                    FileOutputStream(outFile).use { out ->
+                        inp.copyTo(out)
+                    }
+                }
+                conn.disconnect()
+                runOnUiThread {
+                    dlg.dismiss()
+                    val apkUri = Uri.parse("content://$packageName.apkprovider/update.apk")
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dlg.dismiss()
+                    AlertDialog.Builder(this)
+                        .setTitle("Ошибка загрузки")
+                        .setMessage("Не удалось скачать APK: ${e.message}")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
 }

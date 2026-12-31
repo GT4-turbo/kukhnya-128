@@ -11,8 +11,8 @@ android {
         applicationId = "ru.kukhnya128"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 5
+        versionName = "1.0.0-s5"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 

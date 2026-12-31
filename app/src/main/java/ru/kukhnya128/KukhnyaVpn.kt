@@ -262,8 +262,24 @@ class KukhnyaVpn : VpnService() {
         log("9: srv.start ok")
 
         log("10: build json (urltest + fallback)")
-        val jsonUrltest = VlessToJson.build(link, true)
-        val jsonSingle = VlessToJson.build(link, false)
+        val proPrefs = getSharedPreferences("k128_pro", MODE_PRIVATE)
+        val parsed = ru.kukhnya128.core.KeyParser.parse(link)
+        val proActive = parsed is ru.kukhnya128.core.KeyParser.Result.Ok && !parsed.profile.isExpired()
+        val useAdguard = proActive && proPrefs.getBoolean("adguard", false)
+        val useSplitRu = proActive && proPrefs.getBoolean("split_ru", false)
+        val useSplitAuto = proPrefs.getBoolean("pro_split_auto", true)
+        val splitDomains = if (useSplitRu) {
+            val autoDomains = if (useSplitAuto) {
+                listOf("ru", "su", "рф", "xn--p1ai", "max.ru", "max.im", "vk.com", "vk.me", "userapi.com", "mycdn.me", "gosuslugi.ru", "sberbank.ru", "tbank.ru", "yandex.ru", "yandex.net", "yandex.com")
+            } else emptyList()
+            val customRaw = proPrefs.getString("pro_split_custom", "") ?: ""
+            val customDomains = customRaw.split(",", "\n", ";", " ")
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() && !it.contains(" ") && it.contains(".") && !it.startsWith("ru.") && !it.startsWith("com.") && !it.startsWith("org.") && !it.startsWith("net.") }
+            (autoDomains + customDomains).distinct()
+        } else emptyList()
+        val jsonUrltest = VlessToJson.build(link, true, useAdguard, useSplitRu, splitDomains)
+        val jsonSingle = VlessToJson.build(link, false, useAdguard, useSplitRu, splitDomains)
         log("12: startOrReload...")
         val variants = listOf(
             "v1-urltest-gvisor" to jsonUrltest.replace("\"stack\":\"system\"", "\"stack\":\"gvisor\""),
@@ -352,6 +368,7 @@ class KukhnyaVpn : VpnService() {
         synchronized(srvLock) {
             val s = server
             server = null
+            try { platform?.closeTun() } catch (e: Throwable) {}
             platform = null
             try { s?.closeService() } catch (e: Exception) { Log.w("K128", "closeService: ${e.message}") }
             try { s?.close() } catch (e: Exception) { Log.w("K128", "close: ${e.message}") }
