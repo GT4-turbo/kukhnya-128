@@ -165,6 +165,7 @@ class MainActivity : Activity() {
         reloadProfiles()
         syncFromService()
         renderAll()
+        checkAppUpdate(silent = true)
     }
 
     override fun onResume() {
@@ -866,7 +867,7 @@ class MainActivity : Activity() {
 
     private fun launchCameraIntent() {
         try {
-            val i = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+            val i = Intent(this, QrScannerActivity::class.java)
             startActivityForResult(i, REQ_CAM)
         } catch (t: Throwable) {
             Toast.makeText(this, "Камера не открылась: " + t.message, Toast.LENGTH_SHORT).show()
@@ -1091,11 +1092,10 @@ class MainActivity : Activity() {
             }
             REQ_CAM -> {
                 if (resultCode == RESULT_OK) {
-                    @Suppress("DEPRECATION")
-                    val bmp = data?.extras?.get("data") as? android.graphics.Bitmap
-                    val key = if (bmp != null) QrScan.fromBitmap(bmp) else null
+                    val raw = data?.getStringExtra(QrScannerActivity.EXTRA_QR_TEXT)
+                    val key = if (!raw.isNullOrBlank()) QrScan.extractKey(raw) else null
                     if (key.isNullOrBlank()) {
-                        Toast.makeText(this, "QR не найден. Снимите ближе или выберите картинку", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "В QR-коде не найден ключ", Toast.LENGTH_SHORT).show()
                     } else {
                         saveKey(key)
                     }
@@ -1189,8 +1189,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun checkAppUpdate() {
-        val checking = AlertDialog.Builder(this)
+    private fun checkAppUpdate(silent: Boolean = false) {
+        val checking = if (silent) null else AlertDialog.Builder(this)
             .setTitle("Обновления")
             .setMessage("Проверка новой версии...")
             .setCancelable(false)
@@ -1210,8 +1210,14 @@ class MainActivity : Activity() {
                 val pInfo = packageManager.getPackageInfo(packageName, 0)
                 val localCode = if (android.os.Build.VERSION.SDK_INT >= 28) pInfo.longVersionCode.toInt() else @Suppress("DEPRECATION") pInfo.versionCode
                 runOnUiThread {
-                    checking.dismiss()
+                    checking?.dismiss()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     if (remoteCode > localCode && apkUrl.isNotEmpty()) {
+                        if (silent) {
+                            val otaPrefs = getSharedPreferences("kukhnya_ota", MODE_PRIVATE)
+                            if (otaPrefs.getInt("last_prompt_code", 0) >= remoteCode) return@runOnUiThread
+                            otaPrefs.edit().putInt("last_prompt_code", remoteCode).apply()
+                        }
                         val msg = buildString {
                             append("Доступна новая версия: $remoteName\n")
                             if (notes.isNotEmpty()) append("\n$notes")
@@ -1222,7 +1228,7 @@ class MainActivity : Activity() {
                             .setPositiveButton("Установить") { _, _ -> downloadAndInstallApk(apkUrl, remoteName) }
                             .setNegativeButton("Позже", null)
                             .show()
-                    } else {
+                    } else if (!silent) {
                         AlertDialog.Builder(this)
                             .setTitle("Обновления")
                             .setMessage("У вас установлена актуальная версия (${pInfo.versionName}).")
@@ -1232,12 +1238,14 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    checking.dismiss()
-                    AlertDialog.Builder(this)
-                        .setTitle("Ошибка проверки")
-                        .setMessage("Не удалось проверить обновления: ${e.message}")
-                        .setPositiveButton("OK", null)
-                        .show()
+                    checking?.dismiss()
+                    if (!silent && !isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Ошибка проверки")
+                            .setMessage("Не удалось проверить обновления: ${e.message}")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             }
         }.start()

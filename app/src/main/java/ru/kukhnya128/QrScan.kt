@@ -16,21 +16,23 @@ import ru.kukhnya128.core.KeyParser
 /** Картинка или файл -> ключ sing-box (текст читаем как есть, иначе ищем QR). */
 object QrScan {
 
-    private fun extractKey(text: String): String? {
+    fun extractKey(text: String): String? {
         KeyParser.extractFirst(text)?.let { return it }
-        val i = text.indexOf("vpn://", ignoreCase = true)
-        if (i >= 0) {
-            return text.substring(i).lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        for (prefix in listOf("vpn://", "https://", "http://")) {
+            val i = text.indexOf(prefix, ignoreCase = true)
+            if (i >= 0) {
+                return text.substring(i).lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+            }
         }
         return null
     }
 
     fun fromBytes(b: ByteArray): String? {
         if (b.isEmpty() || b.size > 20_000_000) return null
+        val bmp = BitmapFactory.decodeByteArray(b, 0, b.size)
+        if (bmp != null) return fromBitmap(bmp)
         val text = String(b, Charsets.UTF_8)
-        extractKey(text)?.let { return it }
-        val bmp = BitmapFactory.decodeByteArray(b, 0, b.size) ?: return null
-        return fromBitmap(bmp)
+        return extractKey(text)
     }
 
     fun fromBitmap(src: Bitmap): String? {
