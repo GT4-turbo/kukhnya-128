@@ -761,7 +761,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         AlertDialog.Builder(this, dlgTheme())
-            .setTitle("Созвездие серверов")
+            .setTitle("Загрузка списком")
             .setView(box)
             .setPositiveButton("Загрузить") { _, _ ->
                 val raw = input.text.toString().trim()
@@ -784,7 +784,7 @@ class MainActivity : Activity() {
     }
 
     private fun fetchConstellationUrl(urlStr: String) {
-        Toast.makeText(this, "Загружаю созвездие...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Загружаю список...", Toast.LENGTH_SHORT).show()
         Thread {
             try {
                 val conn = java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection
@@ -795,17 +795,17 @@ class MainActivity : Activity() {
                 val links = extractAllVless(body)
                 handler.post {
                     if (links.isEmpty()) {
-                        Toast.makeText(this, "В созвездии нет поддерживаемых ключей", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "В списке нет поддерживаемых ключей", Toast.LENGTH_LONG).show()
                     } else {
                         val n = ProfileStore.addConstellation(this, links)
                         reloadProfiles()
                         renderAll()
-                        Toast.makeText(this, "Созвездие обновлено: +$n серв.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "Список загружен: +$n", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 handler.post {
-                    Toast.makeText(this, "Ошибка созвездия: " + (e.message ?: "сбой"), Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Ошибка загрузки списка: " + (e.message ?: "сбой"), Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -814,7 +814,16 @@ class MainActivity : Activity() {
     private fun importFromClipboard() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val txt = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val txt = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+            if (txt.startsWith("http://") || txt.startsWith("https://")) {
+                fetchConstellationUrl(txt)
+                return
+            }
+            val lines = txt.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            if (lines.size > 1) {
+                importKeyList(lines)
+                return
+            }
             val link = KeyParser.extractFirst(txt)
             if (!link.isNullOrBlank() && saveKey(link)) return
         } catch (_: Exception) {}
@@ -836,7 +845,15 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this, dlgTheme())
             .setTitle("Вставить ключ")
             .setView(box)
-            .setPositiveButton("Добавить") { _, _ -> saveKey(input.text.toString()) }
+            .setPositiveButton("Добавить") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                    fetchConstellationUrl(raw)
+                } else {
+                    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+                    if (lines.size > 1) importKeyList(lines) else saveKey(raw)
+                }
+            }
             .setNegativeButton("Отмена", null)
             .show()
     }
@@ -923,11 +940,7 @@ class MainActivity : Activity() {
             }
             val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
             if (lines.size > 1) {
-                var added = 0
-                for (line in lines.take(20)) {
-                    if (saveKey(line)) added++
-                }
-                Toast.makeText(this, "Импортировано: $added (лимит 20)", Toast.LENGTH_SHORT).show()
+                importKeyList(lines)
                 return
             }
             val key = QrScan.fromBytes(bytes)
@@ -939,6 +952,43 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             Toast.makeText(this, "Ошибка чтения: " + t.message, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun importKeyList(lines: List<String>) {
+        var added = 0
+        var errors = 0
+        var badStreak = 0
+        var aborted = false
+        for (line in lines.take(20)) {
+            val item = ProfileStore.addOrSelect(this, line)
+            if (item != null) {
+                added++
+                badStreak = 0
+            } else {
+                errors++
+                badStreak++
+                if (badStreak >= 5) {
+                    aborted = true
+                    break
+                }
+            }
+        }
+        if (added > 0) {
+            reloadProfiles()
+            if (state.phase != StateMachine.Phase.ONLINE && state.phase != StateMachine.Phase.HANDSHAKE) {
+                val pr = selectedProfile()
+                state = if (pr != null) StateMachine.reduce(StateMachine.State(StateMachine.Phase.IDLE), StateMachine.Event.ExpiryCheck, pr)
+                else StateMachine.State(StateMachine.Phase.EMPTY)
+            }
+            renderAll()
+        }
+        val msg = when {
+            aborted && added == 0 -> "Прервано: 5 ошибок подряд, ключи не найдены"
+            aborted -> "Прервано (5 ошибок подряд): добавлено $added, ошибок $errors"
+            errors > 0 -> "Добавлено: $added, ошибок: $errors"
+            else -> "Добавлено: $added"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     private fun saveKey(raw: String): Boolean {
@@ -1042,25 +1092,73 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun makeQrBitmap(content: String, sizePx: Int): android.graphics.Bitmap? {
+        return try {
+            val hints = mapOf(
+                com.google.zxing.EncodeHintType.MARGIN to 2,
+                com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"
+            )
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                content, com.google.zxing.BarcodeFormat.QR_CODE, sizePx, sizePx, hints
+            )
+            val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+            for (y in 0 until sizePx) {
+                for (x in 0 until sizePx) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                }
+            }
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun shareChannel() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Кухня-128")
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Кухня-128 — лёгкий клиент на базе sing-box.\nКанал и обновления: https://t.me/kukhnya128"
+            )
+        }
+        startActivity(Intent.createChooser(intent, "Поделиться"))
+    }
+
     private fun showInfoDialog() {
+        val channelUrl = "https://t.me/kukhnya128"
         val msg =
             "Кухня-128 © 2026\n\n" +
-            "Бесплатный лёгкий VPN-клиент на базе sing-box.\n\n" +
-            "Поддерживаемые протоколы:\n" +
-            "VLESS (Reality / TLS / XHTTP / WS / gRPC), VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard.\n\n" +
-            "Как добавить ключ:\n" +
-            "• Из буфера — скопируйте ключ и нажмите «+» → «Из буфера».\n" +
-            "• QR-код — наведите камеру на QR-код.\n" +
-            "• Из файла — выберите текстовый файл, .kukhnya или картинку с QR.\n" +
-            "• Созвездие — вставьте ссылку подписки или список ключей.\n\n" +
-            "Удалить профиль — удерживайте строку профиля.\n\n" +
-            "Telegram-бот: @Sochek_cerber_bot"
-        AlertDialog.Builder(this, dlgTheme())
-            .setTitle("Кухня-128")
-            .setMessage(msg)
-            .setNeutralButton("Скопировать лог") { _, _ -> copyLogToClipboard() }
-            .setNeutralButton("Обновления") { _, _ -> checkAppUpdate() }
+            "Бесплатный лёгкий клиент на базе sing-box.\n" +
+            "Канал обновлений и поддержки:\n$channelUrl\n\n" +
+            "Отсканируй QR-код, чтобы открыть канал @kukhnya128."
+
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (8 * dp).toInt())
+        }
+        val tv = TextView(this).apply {
+            text = msg
+            textSize = 14f
+        }
+        box.addView(tv)
+
+        makeQrBitmap(channelUrl, (200 * dp).toInt())?.let { bmp ->
+            val iv = android.widget.ImageView(this).apply {
+                setImageBitmap(bmp)
+                setPadding(0, (14 * dp).toInt(), 0, (4 * dp).toInt())
+            }
+            box.addView(iv)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("О приложении")
+            .setView(box)
             .setPositiveButton("Понятно", null)
+            .setNegativeButton("Поделиться") { _, _ -> shareChannel() }
+            .setNeutralButton("Обновления") { _, _ -> checkAppUpdate(silent = false) }
             .show()
     }
 
@@ -1272,14 +1370,46 @@ class MainActivity : Activity() {
             try {
                 val conn = URL(apkUrl).openConnection() as HttpURLConnection
                 conn.connectTimeout = 15000
-                conn.readTimeout = 30000
+                conn.readTimeout = 60000
+                conn.instanceFollowRedirects = true
+                val tmpFile = java.io.File(cacheDir, "update.apk.part")
                 val outFile = java.io.File(cacheDir, "update.apk")
-                conn.inputStream.use { inp ->
-                    FileOutputStream(outFile).use { out ->
-                        inp.copyTo(out)
+                try {
+                    val code = conn.responseCode
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        throw java.io.IOException("HTTP $code")
                     }
+                    val expectedLen = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                    var totalRead = 0L
+                    conn.inputStream.use { inp ->
+                        FileOutputStream(tmpFile).use { out ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                totalRead += n
+                            }
+                            out.fd.sync()
+                        }
+                    }
+                    if (totalRead <= 0L || (expectedLen > 0L && totalRead != expectedLen)) {
+                        tmpFile.delete()
+                        throw java.io.IOException("Неполная загрузка ($totalRead / $expectedLen)")
+                    }
+                    val pkgInfo = packageManager.getPackageArchiveInfo(tmpFile.absolutePath, 0)
+                    if (pkgInfo == null) {
+                        tmpFile.delete()
+                        throw java.io.IOException("Повреждённый APK")
+                    }
+                    if (outFile.exists()) outFile.delete()
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } finally {
+                    conn.disconnect()
                 }
-                conn.disconnect()
                 runOnUiThread {
                     dlg.dismiss()
                     val apkUri = Uri.parse("content://$packageName.apkprovider/update.apk")
